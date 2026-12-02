@@ -35,7 +35,8 @@
 ## 已知限制（iPhone 瀏覽器限制，非程式問題）
 
 - 網頁無法在**背景**準時響鈴。App 開著時預約會準時響；切到別的 App 後 iOS 會暫停 JS。
-  切回來時若時間已過，會**立刻補響一次**，不會默默錯過。
+- 切回來時若誤差在 **2 分鐘內**才會補響；超過的**不會**再響（避免讓你以為對方正在打），
+  而是直接記成一筆「未接」並提示。詳細原因與查證見 [PLATFORM-LIMITS.md](PLATFORM-LIMITS.md)。
 - 不支援真正的螢幕鎖定來電畫面（那是系統 API，iOS 不開放給網頁）。
 - iOS Safari 沒有 Vibration API，「震動」只在支援的裝置上有效。
 - **LINE 官方鈴聲是版權音檔，不會內建在網站裡**（公開散布等於重製）。想用真正的 LINE 鈴聲，
@@ -48,8 +49,11 @@
 
 ```bash
 cd line-call-sim
-python3 -m http.server 8777
-# 開 http://127.0.0.1:8777/
+npm install          # 只有 E2E 需要（playwright）
+npm test             # 44 個單元測試，不需要瀏覽器
+npm run test:e2e     # 22 個瀏覽器流程測試（自動啟伺服器）
+npm run verify       # 兩者都跑
+npm run serve        # 手動開 http://127.0.0.1:8787/
 ```
 
 ## 更新後看不到新版？
@@ -60,7 +64,12 @@ Service worker 採 network-first，但仍可能拿到快取。Safari 開網址�
 ## 檔案
 
 ```
-index.html            主程式（HTML + CSS + JS，無依賴）
+index.html            視圖層（HTML + CSS + UI 接線）
+core.js               領域層：狀態機、Store、Repository、音訊引擎（不碰 DOM）
+tests/*.test.js       單元測試（核心規則、回歸、平台限制）
+tests/e2e/run.js      瀏覽器流程測試（Playwright）
+ARCHITECTURE.md       分層理由與設計取捨
+PLATFORM-LIMITS.md    iPhone 限制與查證來源（重要）
 manifest.webmanifest  PWA 設定
 sw.js                 Service worker（離線快取）
 icons/                主畫面圖示

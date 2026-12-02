@@ -515,6 +515,17 @@
     </p>
 
     <div class="sep"></div>
+    <div class="card-head" style="margin-bottom:10px"><h2 style="font-size:14px">來電通知</h2><span class="hint">選用</span></div>
+    <div class="row">
+      <button class="btn small ghost" id="btnNotif" type="button">開啟通知</button>
+      <span class="hint" id="notifState">未開啟</span>
+    </div>
+    <p class="tone-note">
+      只在「加入主畫面」後才有作用，且必須由你按一下按鈕才會詢問權限（iOS 的規定）。
+      這是唯一能在 App 沒開著時提醒你的方式。
+    </p>
+
+    <div class="sep"></div>
     <div class="card-head" style="margin-bottom:10px"><h2 style="font-size:14px">待機螢幕</h2><span class="hint">鎖定畫面樣式</span></div>
     <div class="row">
       <label class="switch"><input type="checkbox" id="sbToggle"><span>排定預約後自動進入待機</span></label>
@@ -550,8 +561,10 @@
   </section>
 
   <p class="foot">
-    iPhone 的限制：網頁版無法在背景準時響鈴，請讓這個畫面保持開啟（或剛切回來）。
-    切回來時若已過預約時間，會立刻補響一次，不會默默錯過。
+    iPhone 的限制：網頁版無法在背景準時響鈴。預約來電只在這個畫面開著時有效，
+    或在切回來時、且誤差在 2 分鐘內才會響。
+    <br>
+    超過 2 分鐘的預約不會補響（那會讓你以為對方正在打），而是直接記成「未接」並提示你。
   </p>
 </div>
 
@@ -684,9 +697,11 @@
   </div>
 </div>
 
+<script src="./core.js"></script>
 <script>
 (() => {
   "use strict";
+  const Core = window.LineCallCore;
   const LS_KEY = "lineCallSim.v1";
   const DEFAULTS = {
     name: "媽媽", ringSecs: 25, sound: true, vibe: true,
@@ -702,6 +717,7 @@
     btnSchedule: $("btnSchedule"), schedList: $("schedList"), schedEmpty: $("schedEmpty"),
     nameInput: $("nameInput"), ringSecs: $("ringSecs"), ringSecsVal: $("ringSecsVal"),
     soundToggle: $("soundToggle"), vibeToggle: $("vibeToggle"),
+    btnNotif: $("btnNotif"), notifState: $("notifState"),
     logList: $("logList"), logEmpty: $("logEmpty"), btnClearLog: $("btnClearLog"),
     installCard: $("installCard"),
     layer: $("callLayer"), callKind: $("callKind"), callAvatar: $("callAvatar"),
@@ -737,8 +753,37 @@
   };
 
   /* ---------------- state ---------------- */
-  let db = load();
-  let call = null;            // { name, startedAt, answeredAt, source, timer, autoTimer, ticker }
+  /* ---------------- 領域層接線 ---------------- */
+  const repo = new Core.Repository(localStorage, LS_KEY);
+  const store = Core.registerDomainReducers(new Core.Store(repo.load()));
+
+  // 相容層：讓既有程式碼以 db.xxx 讀取；寫入一律走 patchSettings()
+  const db = new Proxy({}, {
+    get: (_, k) => store.state[k],
+    set: (_, k, v) => {
+      patchSettings({ [k]: v });
+      // 只允許設定類欄位由此寫入；陣列請用 action，否則會被下一個 dispatch 蓋掉
+      if (["schedules", "log", "contacts"].includes(k)) {
+        console.warn(`請改用 action 修改 ${k}，直接賦值會被覆蓋`);
+      }
+      return true;
+    },
+    has: (_, k) => k in store.state,
+    ownKeys: () => Reflect.ownKeys(store.state),
+    getOwnPropertyDescriptor: (_, k) => ({ enumerable: true, configurable: true, value: store.state[k] }),
+  });
+
+  function patchSettings(patch) { store.dispatch(Core.Actions.setSettings(patch)); }
+
+  // 狀態一變就存檔（單一寫入點，取代散落各處的 save()）
+  let saveTimer = null;
+  store.subscribe((state) => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => repo.save(state), 120);   // 防抖：連續操作只寫一次
+  });
+
+  let call = null;            // CallSession 實例（狀態機）或 null
+  const audio = new Core.AudioEngine(window.AudioContext || window.webkitAudioContext);
   let audioCtx = null, master = null, ringLoop = null, vbLoop = null;
   let customBuffer = null, customSource = null;   // 自訂音檔（IndexedDB）
   let editing = null;                              // {id, avatar, initial, scheds[], removedIds[]}
@@ -747,17 +792,7 @@
   let standbyOn = false;
   let sbBeforeCall = false;
 
-  function load() {
-    try {
-      const raw = JSON.parse(localStorage.getItem(LS_KEY) || "{}");
-      return Object.assign({}, DEFAULTS, raw, {
-        schedules: Array.isArray(raw.schedules) ? raw.schedules : [],
-        log: Array.isArray(raw.log) ? raw.log : [],
-        contacts: Array.isArray(raw.contacts) ? raw.contacts : [],
-      });
-    } catch { return Object.assign({}, DEFAULTS); }
-  }
-  function save() { try { localStorage.setItem(LS_KEY, JSON.stringify(db)); } catch {} }
+  // 舊的 load/save 已由 Repository + store.subscribe 取代
 
   const pad = (n) => String(n).padStart(2, "0");
   const clock = (ts) => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
@@ -779,57 +814,41 @@
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   /* ---------------- audio ---------------- */
-  function buildAudio() {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return null;
-    audioCtx = new AC();
-    master = audioCtx.createGain();
-    master.gain.value = Math.max(0, Math.min(1, db.vol / 100));
-    master.connect(audioCtx.destination);
-    return audioCtx;
-  }
-
+  // AudioEngine 負責 context 的建立/修復；這裡只保留取用別名
   function ensureAudio() {
-    if (!audioCtx) buildAudio();
-    if (!audioCtx) return null;
-    // iOS 會把 context 丟進 suspended / interrupted，第二次來電就沒聲。
-    // resume() 是 async，這裡只發出請求，實際狀態由 ensureRunning() 在每次響鈴前確認。
-    if (audioCtx.state !== "running") audioCtx.resume().catch(() => {});
+    audioCtx = audio.ensureSync(db.vol / 100) || audioCtx;
+    master = audio.master || master;
     return audioCtx;
   }
 
-  // 在真正要出聲之前呼叫：狀態不對就重建一個乾淨的 context。
+  // 真正要出聲前呼叫：suspended / interrupted / closed 都會被修好
+  let lastCtx = null;
   function ensureRunning() {
-    if (!audioCtx) { buildAudio(); return audioCtx; }
-    if (audioCtx.state === "running") return audioCtx;
-    audioCtx.resume().catch(() => {});
-    if (audioCtx.state !== "running") {
-      // 重建：iOS 上被中斷的 context 常常救不回來，換一個最省事
-      try { audioCtx.close(); } catch {}
-      audioCtx = null; master = null;
-      voiceNodes = null;               // 舊鏈路屬於舊 context
-      buildAudio();
-      // 舊 context 解出來的 buffer 取樣率可能不同，重解一次避免變調
-      customBuffer = null; voiceBuffer = null;
+    const ctx = audio.ensureSync(db.vol / 100);
+    if (!ctx) return null;
+    if (ctx !== lastCtx) {
+      // 換了新的 context：舊的解碼結果與濾波鏈都失效
+      lastCtx = ctx;
+      audioCtx = ctx;
+      master = audio.master;
+      voiceNodes = null;
+      customBuffer = null;
+      voiceBuffer = null;
       if (db.ringName) loadCustomRing();
       if (db.voiceName) loadVoice();
     }
-    return audioCtx;
-  }
-  // iOS 要真的播過一次聲音才算解鎖，否則之後（例如預約觸發）會被靜音
-  function unlockAudio() {
-    const ctx = ensureAudio();
-    if (!ctx) return null;
-    try {
-      const buf = ctx.createBuffer(1, 1, 22050);
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      src.connect(ctx.destination);
-      src.start(0);
-    } catch {}
+    audioCtx = ctx;
+    master = audio.master;
     return ctx;
   }
-  const audioReady = () => !!audioCtx && audioCtx.state === "running";
+
+  // iOS 要真的播過一次聲音才算解鎖
+  function unlockAudio() {
+    const ctx = audio.unlock();
+    if (ctx) { audioCtx = ctx; master = audio.master; }
+    return ctx;
+  }
+  const audioReady = () => audio.isRunning;
   function tone(freq, at, dur, peak) {
     if (!audioCtx) return;
     const o = audioCtx.createOscillator(), g = audioCtx.createGain();
@@ -973,10 +992,10 @@
   }
 
   function renderSbSettings() {
-    el.sbToggle.checked = !!db.standby;
-    el.sbWallName.textContent = db.sbWall || "預設漸層";
-    el.sbWallName.style.color = db.sbWall ? "" : "var(--muted)";
-    el.sbWallClear.hidden = !db.sbWall;
+    el.sbToggle.checked = !!db.autoStandby;
+    el.sbWallName.textContent = db.wallName || "預設漸層";
+    el.sbWallName.style.color = db.wallName ? "" : "var(--muted)";
+    el.sbWallClear.hidden = !db.wallName;
   }
 
   function renderStandby() {
@@ -1019,7 +1038,7 @@
 
   // 排定預約後自動放下手機：只有在「自動進入待機」開啟時才切換
   function autoStandby() {
-    if (!db.standby || !db.schedules.length || call) return;
+    if (!db.autoStandby || !db.schedules.length || call) return;
     const nxt = [...db.schedules].sort((a, b) => a.at - b.at)[0];
     if (!nxt) return;
     showStandby();
@@ -1050,7 +1069,8 @@
   const AUDIO_EXT = /\.(mp3|m4a|m4r|mp4|aac|wav|wave|aif|aiff|caf|flac|ogg|oga|opus|webm|amr)$/i;
   const byId = (id) => db.contacts.find((c) => c.id === id) || null;
 
-  function newCid() { const n = db.nextCid || 1; db.nextCid = n + 1; return "c" + n; }
+  // id 由領域層統一配發，避免 UI 直接改 nextCid
+  function newCid() { return "c" + (store.state.nextCid || 1); }
 
   // 頭像：縮成 200px 方形 JPEG 存進 localStorage（比原圖小很多）
   async function shrinkAvatar(file) {
@@ -1205,38 +1225,39 @@
     const name = el.cName.value.trim().slice(0, 12);
     if (!name) { el.cName.focus(); return; }
 
+    const isNew = !editing.id;
     if (!editing.id) editing.id = newCid();
-    let c = byId(editing.id);
-    if (!c) {
-      c = { id: editing.id, name, avatar: "", initial: "" };
-      db.contacts.push(c);
-    }
-    c.name = name;
-    c.initial = el.cInitial.value.trim().slice(0, 2);
-    if (editing.avatar !== undefined) c.avatar = editing.avatar;
+    const existing = byId(editing.id);
+    const contact = {
+      id: editing.id,
+      name,
+      initial: el.cInitial.value.trim().slice(0, 2),
+      avatar: editing.avatar !== undefined ? editing.avatar : (existing ? existing.avatar : ""),
+      __new: isNew,
+    };
 
-    // 套用預約變更：先移除被刪的，再補上新的
-    if (editing.removedIds.length) {
-      db.schedules = db.schedules.filter((s) => !editing.removedIds.includes(s.id));
-    }
-    for (const s of editing.scheds) {
-      if (!db.schedules.some((x) => x.id === s.id)) {
-        db.schedules.push({ id: s.id, at: s.at, cid: c.id, name: c.name });
-      }
-    }
-    db.schedules.sort((a, b) => a.at - b.at);
+    // 一次批次：聯絡人 + 預約變更，只觸發一次重繪與存檔
+    const nextSchedules = db.schedules
+      .filter((s) => !editing.removedIds.includes(s.id))
+      .concat(
+        editing.scheds
+          .filter((s) => !db.schedules.some((x) => x.id === s.id))
+          .map((s) => ({ id: s.id, at: s.at, cid: contact.id, name }))
+      );
+
+    store.batch(() => {
+      store.dispatch(Core.Actions.upsertContact(contact));
+      store.dispatch(Core.Actions.replaceSchedules(nextSchedules));
+    });
 
     const hadSched = editing.scheds.length;
-    save(); renderContacts(); renderSchedules(); updateStatus(); closeSheet();
+    renderContacts(); renderSchedules(); updateStatus(); closeSheet();
     if (hadSched) autoStandby();
   }
 
   function deleteContact() {
     if (!editing || !editing.id) return;
-    const id = editing.id;
-    db.contacts = db.contacts.filter((x) => x.id !== id);
-    db.schedules = db.schedules.filter((s) => s.cid !== id);   // 預約跟著帶走
-    save();
+    store.dispatch(Core.Actions.deleteContact(editing.id));
     renderContacts(); renderSchedules(); updateStatus(); closeSheet();
   }
 
@@ -1346,7 +1367,7 @@
       voiceBuffer = buf;
       await idbPut("voice", f);
       db.voiceName = f.name;
-      save(); renderVoice();
+      renderVoice();
       voiceMsg(`已設定「${f.name}」（${buf.duration.toFixed(1)} 秒），接聽後會播放。`, "ok");
     } catch {
       voiceBuffer = null;
@@ -1390,16 +1411,29 @@
   }
 
   /* ---------------- wake lock ---------------- */
+  let wakeWanted = false;
+
   async function keepAwake(on) {
+    wakeWanted = !!on;
+    if (!("wakeLock" in navigator)) return;   // iOS 18.4 以前的 PWA 完全不支援
     try {
-      if (on && "wakeLock" in navigator && !wakeLock) {
+      if (on && !wakeLock) {
         wakeLock = await navigator.wakeLock.request("screen");
+        // 系統會在背景、低電量時自己收回；收回後要能重新要回來
         wakeLock.addEventListener("release", () => { wakeLock = null; });
       } else if (!on && wakeLock) {
         await wakeLock.release(); wakeLock = null;
       }
-    } catch {}
+    } catch {
+      // 低電量或省電模式會拒絕。這是可預期的，不該讓來電流程中斷。
+      wakeLock = null;
+    }
   }
+
+  // sentinel 被系統釋放後，只要還想保持螢幕就補回來
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && wakeWanted && !wakeLock) keepAwake(true);
+  });
 
   /* ---------------- incoming call ---------------- */
   async function startIncoming(spec, source) {
@@ -1408,7 +1442,15 @@
     const s = typeof spec === "string" ? { name: spec } : (spec || {});
     const who = callerFor(s);
     const name = (who.name || db.name || "未知號碼").trim() || "未知號碼";
-    call = { name, cid: who.cid, avatar: who.avatar, startedAt: Date.now(), answeredAt: null, source, timer: null, autoTimer: null, ticker: null, speaker: false, muted: false };
+    // 狀態機負責生命週期；UI 只負責畫
+    call = new Core.CallSession({
+      caller: { name, cid: who.cid, avatar: who.avatar },
+      source,
+      startedAt: Date.now(),
+    });
+    call.transition(Core.CallEvent.RING);
+    call.autoTimer = null;
+    call.ticker = null;
 
     el.callerName.textContent = name;
     el.callAvatarText.textContent = [...name][0] || "?";
@@ -1445,15 +1487,16 @@
     titleBlink = setInterval(() => { on = !on; document.title = on ? `📞 ${who} 來電` : "來電中…"; }, 900);
 
     call.autoTimer = setTimeout(() => finish("missed"), Math.max(5, db.ringSecs) * 1000);
-    notify(who);
+    // notify 是非同步且會失敗（沒權限、裝置不支援），不能讓 rejection 逃逸
+    notify(who).catch((err) => console.warn("通知未送出", err));
     if (navigator.vibrate === undefined) { /* iOS Safari 無 Vibration API，只能靠聲音 */ }
   }
 
   function answer() {
-    if (!call || call.answeredAt) return;
+    if (!call || !call.can(Core.CallEvent.ANSWER)) return;   // 狀態機說了算
     stopRingingSound();
     clearTimeout(call.autoTimer);
-    call.answeredAt = Date.now();
+    call.transition(Core.CallEvent.ANSWER);
     el.callAvatar.classList.remove("ringing");
     el.ringActions.hidden = true;
     el.activeActions.hidden = false;
@@ -1473,8 +1516,13 @@
     updateStatus();
   }
 
+  // result: answered | declined | missed —— 轉成對應的狀態機事件
   function finish(result) {
     if (!call) return;
+    const event = result === "missed" ? Core.CallEvent.MISS
+      : result === "declined" ? Core.CallEvent.DECLINE
+      : Core.CallEvent.HANGUP;
+
     stopRingingSound();
     stopVoice();
     clearTimeout(call.autoTimer);
@@ -1482,10 +1530,8 @@
     clearInterval(titleBlink); titleBlink = null;
     document.title = "來電模擬器";
 
-    const dur = call.answeredAt ? Math.round((Date.now() - call.answeredAt) / 1000) : 0;
-    db.log.unshift({ at: call.startedAt, name: call.name, cid: call.cid || null, result, dur });
-    db.log = db.log.slice(0, 20);
-    save();
+    if (call.can(event)) call.transition(event);
+    store.dispatch(Core.Actions.addLog(call.toLogEntry()));
 
     el.layer.classList.remove("show");
     el.callAvatar.classList.remove("ringing");
@@ -1493,26 +1539,54 @@
     call = null;
     keepAwake(false);
     renderLog(); updateStatus();
-    if (sbBeforeCall && db.standby) { sbBeforeCall = false; showStandby(); }
+    if (sbBeforeCall) { sbBeforeCall = false; showStandby(); }
   }
 
-  function notify(who) {
+  /**
+   * 顯示來電通知。
+   *
+   * 為什麼不是 `new Notification()`：
+   *   - iOS 的 Home Screen web app 裡沒有 `Notification` 建構子，只有 service worker 的
+   *     `registration.showNotification()`。舊寫法整個被 try/catch 吞掉，
+   *     使用者以為通知已開啟，其實一封都沒出現過。
+   *   - Chrome on Android 也會對建構子丟 TypeError。
+   * 因此順序是：service worker → 建構子（桌機後備）→ 明確告知失敗。
+   */
+  async function notify(who) {
+    if (!("Notification" in window)) return { ok: false, reason: "unsupported" };
+    if (Notification.permission !== "granted") return { ok: false, reason: "denied" };
+
+    const title = "LINE 來電";
+    const options = { body: `${who} 來電中`, tag: "line-call", renotify: false };
+
     try {
-      if (!("Notification" in window) || Notification.permission !== "granted") return;
-      const n = new Notification("LINE 來電", { body: `${who} 來電中`, tag: "line-call", silent: false });
+      const reg = await navigator.serviceWorker?.getRegistration();
+      if (reg && reg.showNotification) {
+        await reg.showNotification(title, options);
+        return { ok: true, via: "sw" };
+      }
+    } catch (err) {
+      console.warn("service worker 通知失敗，改用建構子", err);
+    }
+
+    try {
+      const n = new Notification(title, options);
       setTimeout(() => { try { n.close(); } catch {} }, 8000);
-    } catch {}
+      return { ok: true, via: "constructor" };
+    } catch (err) {
+      // 不再靜默：這代表「通知已開啟但永遠不會出現」，使用者必須知道
+      console.warn("此裝置無法顯示通知", err);
+      return { ok: false, reason: "constructor-failed", error: String(err) };
+    }
   }
 
   /* ---------------- scheduling ---------------- */
   function addSchedule(at, cid) {
     const c = cid ? byId(cid) : null;
-    db.schedules.push({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      at, cid: c ? c.id : null, name: c ? c.name : "",
-    });
-    db.schedules.sort((a, b) => a.at - b.at);
-    save(); renderSchedules(); updateStatus();
+    store.dispatch(Core.Actions.addSchedule(
+      Core.Schedule.make(at, c ? c.id : null, db.contacts)
+    ));
+    renderSchedules(); updateStatus();
   }
 
   function tick() {
@@ -1533,10 +1607,30 @@
     });
     if (call) return;
     const now = Date.now();
-    const due = db.schedules.filter((s) => s.at <= now).sort((a, b) => a.at - b.at)[0];
+
+    // 1) 先處理「遲到」的預約：App 被凍結時計時器停擺，回來時可能已經過了好幾小時。
+    //    這種不能響（使用者會以為對方正在打），但也不能靜默刪除 —— 必須留下紀錄。
+    const { live, stale } = Core.Schedule.split(db.schedules, now);
+    if (stale.length) {
+      store.batch(() => {
+        for (const s of stale) {
+          store.dispatch(Core.Actions.removeSchedule(s.id));
+          store.dispatch(Core.Actions.addLog({
+            at: s.at, name: s.name || "未知號碼", cid: s.cid || null,
+            result: "missed", dur: 0, stale: true,
+          }));
+        }
+      });
+      renderSchedules(); renderLog(); updateStatus();
+      const names = stale.map((s) => s.name || "未知號碼").slice(0, 2).join("、");
+      showToast(`有 ${stale.length} 通預約已錯過（${names}${stale.length > 2 ? "…" : ""}），已記錄為未接`, true);
+    }
+
+    // 2) 只響「還在容許範圍內」的預約
+    const due = Core.Schedule.due(live, now);
     if (due) {
-      db.schedules = db.schedules.filter((s) => s.id !== due.id);
-      save(); renderSchedules();
+      store.dispatch(Core.Actions.removeSchedule(due.id));
+      renderSchedules();
       ensureRingReady().then(() => startIncoming({ cid: due.cid, name: due.name }, "scheduled"));
     }
   }
@@ -1652,7 +1746,7 @@
     if (!b) return;
     db.tone = b.dataset.tone;
     if (db.tone === "custom" && db.ringName && !customBuffer) loadCustomRing();
-    save(); renderRingChoice();
+    renderRingChoice();
   });
 
   // ---- 選擇自訂音檔 ----
@@ -1694,7 +1788,7 @@
       customBuffer = buf;
       await idbPut("ring", f);              // 存原始檔，重開也能解碼
       db.ringName = f.name; db.tone = "custom";
-      save(); renderRingChoice();
+      renderRingChoice();
       const secs = buf.duration.toFixed(1);
       ringMsg(`已套用「${f.name}」（${secs} 秒）。重新載入後仍會保留。`, "ok");
       playCustom(ctx.currentTime + 0.03);   // 立刻試聽
@@ -1727,7 +1821,7 @@
   el.btnClearRing.addEventListener("click", async () => {
     customBuffer = null; db.ringName = "";
     if (db.tone === "custom") db.tone = "line";
-    save(); renderRingChoice(); ringMsg("");
+    renderRingChoice(); ringMsg("");
     try { await idbDel("ring"); } catch {}
   });
 
@@ -1735,7 +1829,7 @@
     db.vol = Number(el.ringVol.value);
     el.ringVolVal.textContent = `${db.vol}%`;
     if (master) master.gain.value = db.vol / 100;
-    save();
+   
   });
 
   /* ---- 待機螢幕事件 ---- */
@@ -1771,8 +1865,8 @@
   });
 
   el.sbToggle.addEventListener("change", () => {
-    db.standby = el.sbToggle.checked; save();
-    showToast(db.standby ? "排定預約後會自動進入待機" : "排定預約後會留在控制台");
+    db.autoStandby = el.sbToggle.checked;
+    showToast(db.autoStandby ? "排定預約後會自動進入待機" : "排定預約後會留在控制台");
   });
 
   el.sbWallFile.addEventListener("change", async () => {
@@ -1783,7 +1877,7 @@
     if (f.size > 16 * 1024 * 1024) { showToast("圖片太大（上限 16MB）", true); return; }
     try {
       const small = await shrinkWall(f);
-      db.sbWall = f.name; save();          // 先記住檔名，loadWallpaper 才不會跳過
+      db.wallName = f.name;          // 先記住檔名，loadWallpaper 才不會跳過
       await idbPut("wall", small);
       await loadWallpaper();
       renderSbSettings(); renderStandby();
@@ -1792,7 +1886,7 @@
   });
 
   el.sbWallClear.addEventListener("click", async () => {
-    sbBgUrl = ""; db.sbWall = ""; save();
+    sbBgUrl = ""; db.wallName = "";
     try { await idbDel("wall"); } catch {}
     renderSbSettings(); renderStandby();
   });
@@ -1888,7 +1982,7 @@
 
   el.btnClearVoice.addEventListener("click", async () => {
     voiceBuffer = null; db.voiceName = "";
-    save(); renderVoice(); voiceMsg("");
+    renderVoice(); voiceMsg("");
     try { await idbDel("voice"); } catch {}
   });
 
@@ -1914,23 +2008,63 @@
   el.schedList.addEventListener("click", (e) => {
     const b = e.target.closest("button[data-del]");
     if (!b) return;
-    db.schedules = db.schedules.filter((s) => s.id !== b.dataset.del);
-    save(); renderSchedules(); updateStatus();
+    store.dispatch(Core.Actions.removeSchedule(b.dataset.del));
+    renderSchedules(); updateStatus();
   });
 
   el.nameInput.addEventListener("input", () => {
-    db.name = el.nameInput.value.slice(0, 12); save();
+    db.name = el.nameInput.value.slice(0, 12);
   });
   el.ringSecs.addEventListener("input", () => {
     db.ringSecs = Number(el.ringSecs.value);
-    el.ringSecsVal.textContent = `${db.ringSecs} 秒`; save();
+    el.ringSecsVal.textContent = `${db.ringSecs} 秒`;
   });
+  /* 通知權限（iOS 只在「加入主畫面 + 使用者點擊」時才給） */
+  function renderNotifState() {
+    if (!el.notifState) return;
+    const supported = "Notification" in window;
+    const perm = supported ? Notification.permission : "unsupported";
+    el.notifState.textContent =
+      perm === "granted" ? "已開啟"
+      : perm === "denied" ? "已拒絕（需到設定裡改）"
+      : supported ? "未開啟" : "此瀏覽器不支援";
+    if (el.btnNotif) {
+      el.btnNotif.disabled = !supported || perm === "granted";
+      el.btnNotif.textContent = perm === "granted" ? "已開啟" : "開啟通知";
+    }
+  }
+
+  if (el.btnNotif) {
+    el.btnNotif.addEventListener("click", async () => {
+      if (!("Notification" in window)) {
+        showToast("這個瀏覽器不支援通知。請先「加入主畫面」再開啟。", true);
+        return;
+      }
+      try {
+        // 注意：不要 await 任何東西再呼叫 requestPermission()，
+        // iOS 會因為「不是手勢直接觸發」而不顯示系統對話框。
+        const res = await Notification.requestPermission();
+        renderNotifState();
+        if (res === "granted") {
+          // 通道打通後立刻發一則測試，否則使用者無法確認到底有沒有用
+          const out = await notify("測試來電");
+          showToast(out.ok ? "通知已開啟，已送出測試通知" : "已授權，但這台裝置無法顯示通知", !out.ok);
+        } else if (res === "denied") {
+          showToast("你拒絕了通知。要開啟請到 iPhone 設定 → 通知。", true);
+        }
+      } catch (err) {
+        showToast("無法開啟通知", true);
+        console.warn("requestPermission 失敗", err);
+      }
+    });
+  }
+
   el.soundToggle.addEventListener("change", () => {
-    db.sound = el.soundToggle.checked; save();
+    db.sound = el.soundToggle.checked;
     if (db.sound) ensureAudio(); else stopRingingSound();
   });
   el.vibeToggle.addEventListener("change", () => {
-    db.vibe = el.vibeToggle.checked; save();
+    db.vibe = el.vibeToggle.checked;
     if (!db.vibe && navigator.vibrate) navigator.vibrate(0);
   });
 
@@ -1979,7 +2113,7 @@
 
   el.btnClearLog.addEventListener("click", () => {
     if (!db.log.length) return;
-    db.log = []; save(); renderLog();
+    store.dispatch(Core.Actions.clearLog()); renderLog();
   });
 
   document.addEventListener("keydown", (e) => {
@@ -1991,8 +2125,10 @@
 
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
-      ensureRunning();          // 切回前景時修復被中斷的音訊
+      // 回到前景：計時器可能在背景被凍結數小時。先補算「這段時間發生了什麼」，
+      // 再修音訊 —— 順序反過來會先響鈴、才發現那是三小時前的預約。
       tick();
+      ensureRunning();          // 切回前景時修復被中斷的音訊
       if (call && !call.answeredAt) {
         keepAwake(true);
         if (!ringLoop) startRingingSound();   // 響鈴被中斷就重啟
@@ -2005,6 +2141,7 @@
 
   /* ---------------- init ---------------- */
   renderSettings();
+  renderNotifState();
   renderSbSettings();
   loadWallpaper();
   renderContacts();
