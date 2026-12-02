@@ -203,16 +203,19 @@ async function main() {
       });
       await p.reload({ waitUntil: "load", timeout: 20000 });
       await p.waitForTimeout(900);
-      await p.evaluate(async () => {
-        // 直接觸發一次來電，讓 notify() 跑
-        document.getElementById("btnRingNow").click();
-      });
+      // 從聯絡人發起來電：才會帶真實姓名（手動「立即來電」沒有指定人，
+      // 顯示「未知號碼」是正確行為，不能用來驗人名有沒有被字串化成物件）
+      await p.click('[data-call="c1"]');
       await p.waitForTimeout(1200);
 
       const sent = await p.evaluate(() => window.__sent);
       check("有送出通知", sent.length > 0, true);
       if (sent.length) {
         check("標題是 LINE 來電", sent[0].title, "LINE 來電");
+        // 這條是關鍵：只驗「不含某些字」會放過 [object Object]。
+        // 必須驗「等於那個人名」，否則物件被字串化仍然會通過。
+        check("內文就是人名（不是 [object Object]）", sent[0].body, "王經理");
+        check("內文不含 object", /object/i.test(sent[0].body || ""), false);
         check("內文不含「模擬」", /模擬/.test(sent[0].body || ""), false);
         check("內文不含「測試」", /測試/.test(sent[0].body || ""), false);
       }

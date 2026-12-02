@@ -1484,11 +1484,11 @@
 
     // 標題閃爍（背景分頁也看得到）
     let on = false;
-    titleBlink = setInterval(() => { on = !on; document.title = on ? `📞 ${who} 來電` : "來電中…"; }, 900);
+    titleBlink = setInterval(() => { on = !on; document.title = on ? `📞 ${name} 來電` : "來電中…"; }, 900);
 
     call.autoTimer = setTimeout(() => finish("missed"), Math.max(5, db.ringSecs) * 1000);
     // notify 是非同步且會失敗（沒權限、裝置不支援），不能讓 rejection 逃逸
-    notify(who).catch((err) => console.warn("通知未送出", err));
+    notify(name).catch((err) => console.warn("通知未送出", err));
     if (navigator.vibrate === undefined) { /* iOS Safari 無 Vibration API，只能靠聲音 */ }
   }
 
@@ -1556,9 +1556,14 @@
     if (!("Notification" in window)) return { ok: false, reason: "unsupported" };
     if (Notification.permission !== "granted") return { ok: false, reason: "denied" };
 
-    // 通知只顯示「LINE 來電」＋人名，不放「模擬／測試」這類字眼
+    // 通知只顯示「LINE 來電」＋人名，不放「模擬／測試」這類字眼。
+    // 容錯：呼叫端可能傳物件（{name,avatar,cid}）或 undefined，
+    // 直接 String(物件) 會變成「[object Object]」貼到通知上。
+    const name = typeof who === "string" ? who
+      : who && typeof who === "object" ? (who.name || "") 
+      : "";
     const title = "LINE 來電";
-    const options = { body: String(who || ""), tag: "line-call", renotify: false };
+    const options = { body: name.trim(), tag: "line-call", renotify: false };
 
     try {
       const reg = await navigator.serviceWorker?.getRegistration();
