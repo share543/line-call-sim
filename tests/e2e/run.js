@@ -186,8 +186,41 @@ async function main() {
       await ctx.close();
     }
 
-    // ── 8. 接聽後不該還有接聽鈕 ─────────────────────────────────
-    console.log("\n[8] 接聽後的按鈕狀態");
+    // ── 8. 通知文字只能有「LINE 來電」，不能出現「模擬／測試」───
+    console.log("\n[8] 通知文字");
+    {
+      const { ctx, p } = await newPage(browser);
+      await seed(p, SEED());
+      // 攔截實際送出的通知，檢查真正顯示給使用者的字
+      await p.addInitScript(() => {
+        // 偽裝成「已授權」，否則 notify() 會在第一行就 return，測不到文字
+        window.__sent = [];
+        Object.defineProperty(window.Notification, "permission", { get: () => "granted", configurable: true });
+        const fake = async (title, options) => { window.__sent.push({ title, body: options?.body }); };
+        if (window.ServiceWorkerRegistration) {
+          window.ServiceWorkerRegistration.prototype.showNotification = fake;
+        }
+      });
+      await p.reload({ waitUntil: "load", timeout: 20000 });
+      await p.waitForTimeout(900);
+      await p.evaluate(async () => {
+        // 直接觸發一次來電，讓 notify() 跑
+        document.getElementById("btnRingNow").click();
+      });
+      await p.waitForTimeout(1200);
+
+      const sent = await p.evaluate(() => window.__sent);
+      check("有送出通知", sent.length > 0, true);
+      if (sent.length) {
+        check("標題是 LINE 來電", sent[0].title, "LINE 來電");
+        check("內文不含「模擬」", /模擬/.test(sent[0].body || ""), false);
+        check("內文不含「測試」", /測試/.test(sent[0].body || ""), false);
+      }
+      await ctx.close();
+    }
+
+    // ── 9. 接聽後不該還有接聽鈕 ─────────────────────────────────
+    console.log("\n[9] 接聽後的按鈕狀態");
     {
       const { ctx, p } = await newPage(browser);
       await seed(p, SEED());

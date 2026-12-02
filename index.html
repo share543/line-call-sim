@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
-<title>來電模擬器</title>
+<title>LINE</title>
 <meta name="theme-color" content="#06C755">
-<meta name="description" content="模擬 LINE 來電畫面：接聽、掛斷與預約來電。">
+<meta name="description" content="LINE 來電：接聽、掛斷與預約來電。">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="來電模擬">
+<meta name="apple-mobile-web-app-title" content="LINE">
 <meta name="format-detection" content="telephone=no">
 <style>
   :root {
@@ -400,7 +400,7 @@
   <header class="hero">
     <div class="brand"><span class="dot"></span>LINE 通話模擬</div>
     <h1>來電模擬器</h1>
-    <p class="sub">模擬 LINE 電話響起，可接聽、掛斷，也能預約來電。</p>
+    <p class="sub">LINE 電話響起，可接聽、掛斷，也能預約來電。</p>
   </header>
 
   <section class="card status-card">
@@ -1019,7 +1019,7 @@
       return `<div class="sb-notif">
         <div class="sb-notif-icon">📞</div>
         <div class="sb-notif-body">
-          <div class="sb-notif-title">LINE 通話預約</div>
+          <div class="sb-notif-title">LINE 來電</div>
           <div class="sb-notif-text">${esc(who.name)} ・ ${clock(s.at)}（${when}）</div>
         </div>
       </div>`;
@@ -1528,7 +1528,7 @@
     clearTimeout(call.autoTimer);
     clearInterval(call.ticker);
     clearInterval(titleBlink); titleBlink = null;
-    document.title = "來電模擬器";
+    document.title = "LINE";
 
     if (call.can(event)) call.transition(event);
     store.dispatch(Core.Actions.addLog(call.toLogEntry()));
@@ -1556,8 +1556,9 @@
     if (!("Notification" in window)) return { ok: false, reason: "unsupported" };
     if (Notification.permission !== "granted") return { ok: false, reason: "denied" };
 
+    // 通知只顯示「LINE 來電」＋人名，不放「模擬／測試」這類字眼
     const title = "LINE 來電";
-    const options = { body: `${who} 來電中`, tag: "line-call", renotify: false };
+    const options = { body: String(who || ""), tag: "line-call", renotify: false };
 
     try {
       const reg = await navigator.serviceWorker?.getRegistration();
@@ -2047,8 +2048,8 @@
         renderNotifState();
         if (res === "granted") {
           // 通道打通後立刻發一則測試，否則使用者無法確認到底有沒有用
-          const out = await notify("測試來電");
-          showToast(out.ok ? "通知已開啟，已送出測試通知" : "已授權，但這台裝置無法顯示通知", !out.ok);
+          const out = await notify(db.name || "媽媽");
+          showToast(out.ok ? "通知已開啟，已送出一則通知" : "已授權，但這台裝置無法顯示通知", !out.ok);
         } else if (res === "denied") {
           showToast("你拒絕了通知。要開啟請到 iPhone 設定 → 通知。", true);
         }

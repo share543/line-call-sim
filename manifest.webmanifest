@@ -1,7 +1,7 @@
 {
-  "name": "來電模擬器",
-  "short_name": "來電模擬",
-  "description": "模擬 LINE 來電畫面：接聽、掛斷與預約來電。",
+  "name": "LINE",
+  "short_name": "LINE",
+  "description": "LINE 來電：接聽、掛斷與預約來電。",
   "lang": "zh-Hant",
   "dir": "ltr",
   "start_url": "./index.html",
