@@ -380,6 +380,8 @@
     #AC;
     #ctx = null;
     #master = null;
+    #vol = 0.85;
+    #resuming = false;              // 正在等 suspend 後的 resume() 結果
     #listeners = new Set();
 
     constructor(AudioContextCtor) {
@@ -401,6 +403,7 @@
     build(volume = 0.85) {
       if (!this.#AC) return null;
       try { if (this.#ctx) this.#ctx.close(); } catch {}
+      this.#vol = volume;
       this.#ctx = new this.#AC();
       this.#master = this.#ctx.createGain();
       this.#master.gain.value = Math.max(0, Math.min(1, volume));
@@ -433,12 +436,30 @@
     /** 真正出聲前的同步版本：狀態不對就重建，不等 Promise。 */
     ensureSync(volume) {
       if (!this.#AC) return null;
-      if (!this.#ctx || this.#ctx.state === "closed") this.build(volume);
-      else if (this.#ctx.state !== "running") {
-        this.#ctx.resume?.().catch(() => {});
-        if (this.#ctx.state !== "running") this.build(volume);
+      const ctx = this.#ctx;
+
+      if (!ctx || ctx.state === "closed") { this.build(volume); return this.#ctx; }
+      if (ctx.state === "running") return ctx;
+
+      // interrupted 是 App 以外的原因被暫停（來電、鎖定）：iOS 上重建比反覆 resume 可靠
+      if (ctx.state === "interrupted") { this.build(volume); return this.#ctx; }
+
+      // suspended：resume() 的狀態改變是非同步的。同一個手勢內 unlock() 與
+      // ensureRunning() 會連續呼叫這裡；舊版每次都讀到還沒變的 "suspended" 就重建
+      // context，剛解好的自訂鈴聲因此被丟掉、手勢之後才重解一次。
+      // 改成：等 resume() 的結果出來再決定，成功就沿用同一個 context。
+      if (!this.#resuming) {
+        this.#resuming = true;
+        let p = null;
+        try { p = ctx.resume?.(); } catch {}
+        Promise.resolve(p).catch(() => {}).then(() => {
+          this.#resuming = false;
+          if (this.#ctx !== ctx) return;                    // 等待期間已重建
+          if (ctx.state !== "running") this.build(this.#vol); // 真的救不回來才換新的
+          this.#emit();
+        });
       }
-      return this.#ctx;
+      return ctx;
     }
 
     /** iOS 需要一次真實播放才算解鎖，靜音 buffer + resume 不足。 */

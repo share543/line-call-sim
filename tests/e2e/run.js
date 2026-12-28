@@ -236,6 +236,59 @@ async function main() {
       check("只剩通話中按鈕", visible, ["btnMute", "btnSpeaker", "btnHangup"]);
       await ctx.close();
     }
+    // ── 10. 自訂鈴聲：開啟後就已解好，第一次點擊不必重解 ────────────
+    console.log("\n[10] 自訂鈴聲第一次開啟就緒");
+    {
+      const { ctx, p } = await newPage(browser);
+      // 記錄解碼次數與「真正的音檔」播放（解鎖用的 1 sample 靜音 buffer 不算）
+      await p.addInitScript(() => {
+        const L = (window.__audio = { decodes: 0, customPlays: 0 });
+        const AC = window.AudioContext;
+        const od = AC.prototype.decodeAudioData;
+        AC.prototype.decodeAudioData = function (...a) { L.decodes++; return od.apply(this, a); };
+        const os = AudioBufferSourceNode.prototype.start;
+        AudioBufferSourceNode.prototype.start = function (...a) {
+          if (this.buffer && this.buffer.duration > 1.5) L.customPlays++;
+          return os.apply(this, a);
+        };
+      });
+      await p.goto(`${BASE}/index.html`, { waitUntil: "load", timeout: 20000 });
+      // 放一個 2 秒的 WAV 到 IndexedDB（跟 App 用同一個 store）
+      await p.evaluate(async () => {
+        const sr = 22050, n = sr * 2, buf = new ArrayBuffer(44 + n * 2), dv = new DataView(buf);
+        const ws = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+        ws(0, "RIFF"); dv.setUint32(4, 36 + n * 2, true); ws(8, "WAVE"); ws(12, "fmt ");
+        dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+        dv.setUint32(24, sr, true); dv.setUint32(28, sr * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+        ws(36, "data"); dv.setUint32(40, n * 2, true);
+        for (let i = 0; i < n; i++) dv.setInt16(44 + i * 2, Math.sin(2 * Math.PI * 440 * i / sr) * 8000, true);
+        const blob = new Blob([buf], { type: "audio/wav" });
+        await new Promise((res, rej) => {
+          const r = indexedDB.open("lineCallSim", 1);
+          r.onupgradeneeded = () => r.result.createObjectStore("files");
+          r.onsuccess = () => {
+            const tx = r.result.transaction("files", "readwrite");
+            tx.objectStore("files").put(blob, "ring");
+            tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+          };
+        });
+      });
+      await p.evaluate((d) => localStorage.setItem("lineCallSim.v1", JSON.stringify(d)),
+        SEED({ sound: true, tone: "custom", ringName: "test.wav" }));
+      await p.reload({ waitUntil: "load", timeout: 20000 });
+      await p.waitForTimeout(900);
+      const before = await p.evaluate(() => ({ ...window.__audio }));
+      await p.evaluate(() => { window.__audio.customPlays = 0; });
+
+      await p.click("#btnRingNow");
+      await p.waitForSelector("#callLayer.show", { timeout: 6000 });
+      await p.waitForTimeout(400);
+      const after = await p.evaluate(() => ({ ...window.__audio }));
+      check("開啟時就解好自訂鈴聲", before.decodes, 1);
+      check("第一次點擊不必重解（context 沒被重建）", after.decodes - before.decodes, 0);
+      check("第一次來電就響自訂鈴聲", after.customPlays > 0, true);
+      await ctx.close();
+    }
   } finally {
     await browser.close();
     if (srv) srv.close();

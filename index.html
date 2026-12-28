@@ -827,15 +827,17 @@
     const ctx = audio.ensureSync(db.vol / 100);
     if (!ctx) return null;
     if (ctx !== lastCtx) {
-      // 換了新的 context：舊的解碼結果與濾波鏈都失效
+      // 換了新的 context：濾波鏈（節點）綁在舊 context 上，必須重建
       lastCtx = ctx;
       audioCtx = ctx;
       master = audio.master;
       voiceNodes = null;
-      customBuffer = null;
-      voiceBuffer = null;
-      if (db.ringName) loadCustomRing();
-      if (db.voiceName) loadVoice();
+      // 但解好的 AudioBuffer 只是 PCM 資料、不綁 context，可以沿用（不用重新讀 IndexedDB + 解碼）。
+      // 只有取樣率不同時才要重解，因為 decodeAudioData 會轉成該 context 的取樣率。
+      if (customBuffer && customBuffer.sampleRate !== ctx.sampleRate) customBuffer = null;
+      if (voiceBuffer && voiceBuffer.sampleRate !== ctx.sampleRate) voiceBuffer = null;
+      if (db.ringName && !customBuffer) loadCustomRing();
+      if (db.voiceName && !voiceBuffer) loadVoice();
     }
     audioCtx = ctx;
     master = audio.master;

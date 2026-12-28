@@ -312,3 +312,44 @@ test("AudioEngine：沒有 AudioContext 時安全退化", () => {
   assert.equal(engine.unlock(), null);
   assert.equal(engine.state, "none");
 });
+
+/* resume() 的狀態改變是非同步的：同一個手勢內 unlock() / ensureRunning() 會連續呼叫
+   ensureSync。以前每次都讀到還沒變的 "suspended" 就重建 context，剛解好的自訂鈴聲
+   就被丟掉、手勢之後才重解一次——首次開啟 App 時聽起來像「設定沒生效」。 */
+class PendingCtx extends FakeCtx {
+  constructor() { super(); this.resumeCalls = 0; this.finishResume = null; }
+  resume() {
+    this.resumeCalls++;
+    return new Promise((res) => { this.finishResume = () => { this.state = "running"; res(); }; });
+  }
+}
+
+test("AudioEngine：suspended 時等 resume() 結果，同一拍內不重建 context", async () => {
+  const engine = new Core.AudioEngine(PendingCtx);
+  const ctx1 = engine.ensureSync(0.8);
+  assert.equal(ctx1.state, "suspended");
+
+  // 同一次手勢的連續呼叫：必須還是同一個 context，也不能重複 resume
+  assert.equal(engine.ensureSync(0.8), ctx1);
+  assert.equal(engine.ensureSync(0.8), ctx1);
+  assert.equal(ctx1.resumeCalls, 1, "一次手勢只 resume 一次");
+
+  ctx1.finishResume();
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(engine.context, ctx1, "resume 成功就沿用舊 context");
+  assert.equal(engine.state, "running");
+  assert.equal(ctx1.closed, false, "不能把剛解鎖的 context 關掉");
+});
+
+test("AudioEngine：suspended 且 resume 真的救不回來才重建", async () => {
+  class StuckCtx extends FakeCtx { resume() { return Promise.resolve(); } }
+  const engine = new Core.AudioEngine(StuckCtx);
+  const a = engine.ensureSync(0.8);
+  assert.equal(engine.ensureSync(0.8), a, "等待 resume 結果前先沿用");
+  await new Promise((r) => setTimeout(r, 0));
+  const b = engine.context;
+  assert.notEqual(b, a, "救不回來才換新的 context");
+  assert.equal(a.closed, true, "舊的要關掉");
+  assert.equal(b.state, "suspended", "新 context 留給下一次手勢 resume");
+});
