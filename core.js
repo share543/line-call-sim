@@ -11,6 +11,10 @@
 (function (root) {
   "use strict";
 
+  /* 版本標記：必須和 sw.js 的 VERSION 一致（有測試鎖住）。
+     顯示在畫面最下方，讓使用者確認自己拿到的是哪一版。 */
+  const VERSION = "v15";
+
   /* ============================================================
    * 1. 通話狀態機
    * ============================================================ */
@@ -546,7 +550,7 @@
   const api = {
     CallState, CallEvent, CallSession, InvalidTransitionError, TRANSITIONS,
     Store, Repository, Schedule, Fmt, AudioEngine, Tones,
-    Actions, registerDomainReducers, DEFAULTS,
+    Actions, registerDomainReducers, DEFAULTS, VERSION,
   };
 
   if (typeof module !== "undefined" && module.exports) module.exports = api;

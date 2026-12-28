@@ -130,3 +130,15 @@ test("回歸：刪除聯絡人時預約不會留下孤兒", () => {
   assert.equal(store.state.schedules.some((s) => s.cid === "c1"), false);
   assert.equal(store.state.schedules.length, 1);
 });
+
+test("回歸：畫面下方顯示的版本必須和 sw.js 快取版本一致", () => {
+  const fs = require("fs"), path = require("path");
+  const root = path.join(__dirname, "..");
+  const sw = fs.readFileSync(path.join(root, "sw.js"), "utf8");
+  const m = sw.match(/const VERSION = "([^"]+)"/);
+  assert.ok(m, "sw.js 要有 VERSION 常數");
+  assert.equal(Core.VERSION, m[1], "Core.VERSION 要和 sw.js VERSION 同步，否則使用者看到的版本是騙人的");
+  const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
+  assert.match(html, /id="appVer"/, "畫面最下方要有版本資訊");
+  assert.match(html, /Core\.VERSION/, "版本文字要由 Core.VERSION 產生，不要手抄第二份");
+});

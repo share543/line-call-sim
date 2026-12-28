@@ -289,6 +289,16 @@ async function main() {
       check("第一次來電就響自訂鈴聲", after.customPlays > 0, true);
       await ctx.close();
     }
+    // ── 11. 畫面最下方有版本資訊（讓使用者確認已更新）──────────────
+    console.log("\n[11] 版本資訊");
+    {
+      const { ctx, p } = await newPage(browser);
+      await seed(p, SEED());
+      const ver = (await p.textContent("#appVer") || "").trim();
+      check("顯示版本", ver, `版本 ${require("../../core.js").VERSION}`);
+      check("在畫面最下方看得到", await p.isVisible("#appVer"), true);
+      await ctx.close();
+    }
   } finally {
     await browser.close();
     if (srv) srv.close();

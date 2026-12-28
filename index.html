@@ -254,6 +254,7 @@
   @media (prefers-color-scheme: dark) { .tag.ok { color: #4ADE80 } .tag.miss { color: #FFC061 } .tag.decl { color: #FF7A72 } }
   .empty { font-size: 13px; color: var(--muted); padding: 6px 0; }
   .foot { font-size: 12px; line-height: 1.6; color: var(--muted); margin: 16px 2px 0; }
+  .ver { font-size: 12px; line-height: 1.4; color: var(--ink-2); text-align: center; margin: 14px 0 6px; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
   .install-card { background: color-mix(in srgb, var(--green) 8%, var(--card)); }
   .install-card ol { margin: 8px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.75; color: var(--ink-2); }
 
@@ -566,6 +567,7 @@
     <br>
     超過 2 分鐘的預約不會補響（那會讓你以為對方正在打），而是直接記成「未接」並提示你。
   </p>
+  <p class="ver" id="appVer"></p>
 </div>
 
 <!-- ================= 待機螢幕 ================= -->
@@ -719,7 +721,7 @@
     soundToggle: $("soundToggle"), vibeToggle: $("vibeToggle"),
     btnNotif: $("btnNotif"), notifState: $("notifState"),
     logList: $("logList"), logEmpty: $("logEmpty"), btnClearLog: $("btnClearLog"),
-    installCard: $("installCard"),
+    installCard: $("installCard"), appVer: $("appVer"),
     layer: $("callLayer"), callKind: $("callKind"), callAvatar: $("callAvatar"),
     callerName: $("callerName"), callStatus: $("callStatus"),
     ringActions: $("ringActions"), activeActions: $("activeActions"),
@@ -2148,6 +2150,7 @@
   setInterval(tick, 500);
 
   /* ---------------- init ---------------- */
+  el.appVer.textContent = `版本 ${Core.VERSION || "?"}`;
   renderSettings();
   renderNotifState();
   renderSbSettings();
