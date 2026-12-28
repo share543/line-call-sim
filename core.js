@@ -13,7 +13,7 @@
 
   /* 版本標記：必須和 sw.js 的 VERSION 一致（有測試鎖住）。
      顯示在畫面最下方，讓使用者確認自己拿到的是哪一版。 */
-  const VERSION = "v15";
+  const VERSION = "v16";
 
   /* ============================================================
    * 1. 通話狀態機
@@ -380,6 +380,16 @@
   /* ============================================================
    * 6. AudioEngine（把 AudioContext 生命週期收斂到一個類別）
    * ============================================================ */
+  // 使用者手勢是否正在生效：Safari/iOS 要求 AudioContext 的啟動（resume）必須發生在
+  // 手勢內。在計時器、visibilitychange 或 pointerdown 以外的時機 resume() 會被拒絕，
+  // Safari 甚至會把 context 的 state 打成 interrupted（之後連手勢都要重建才能救）。
+  // 沒有 userActivation API 的舊環境回 true —— 維持原本「該試就試」的行為。
+  function hasUserActivation() {
+    const nav = root.navigator;
+    if (!nav || !nav.userActivation) return true;
+    return nav.userActivation.isActive === true;
+  }
+
   class AudioEngine {
     #AC;
     #ctx = null;
@@ -445,13 +455,22 @@
       if (!ctx || ctx.state === "closed") { this.build(volume); return this.#ctx; }
       if (ctx.state === "running") return ctx;
 
-      // interrupted 是 App 以外的原因被暫停（來電、鎖定）：iOS 上重建比反覆 resume 可靠
-      if (ctx.state === "interrupted") { this.build(volume); return this.#ctx; }
+      const gesturing = hasUserActivation();
+
+      // interrupted 是 App 以外的原因被暫停（來電、鎖定）：只有在手勢內才重建，
+      // 手勢外建出來的新 context 一樣拿不到啟動許可（而且會白關掉已經解好的）。
+      if (ctx.state === "interrupted") {
+        if (gesturing) this.build(volume);
+        return this.#ctx;
+      }
 
       // suspended：resume() 的狀態改變是非同步的。同一個手勢內 unlock() 與
-      // ensureRunning() 會連續呼叫這裡；舊版每次都讀到還沒變的 "suspended" 就重建
+      // ensureRunning() 會連續呼叫這裡；以前每次都讀到還沒變的 "suspended" 就重建
       // context，剛解好的自訂鈴聲因此被丟掉、手勢之後才重解一次。
       // 改成：等 resume() 的結果出來再決定，成功就沿用同一個 context。
+      // 不在手勢內就不要 resume()：Safari 會拒絕並可能把 state 打成 interrupted，
+      // 讓之後真正的手勢也救不回來（預約來電響起時就沒有聲音）。
+      if (!gesturing) return ctx;
       if (!this.#resuming) {
         this.#resuming = true;
         let p = null;

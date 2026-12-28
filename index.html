@@ -834,6 +834,7 @@
       audioCtx = ctx;
       master = audio.master;
       voiceNodes = null;
+      warmSrc = null;       // 保溫用的節點也綁在舊 context 上
       // 但解好的 AudioBuffer 只是 PCM 資料、不綁 context，可以沿用（不用重新讀 IndexedDB + 解碼）。
       // 只有取樣率不同時才要重解，因為 decodeAudioData 會轉成該 context 的取樣率。
       if (customBuffer && customBuffer.sampleRate !== ctx.sampleRate) customBuffer = null;
@@ -952,6 +953,31 @@
     customSource = src;
     src.onended = () => { if (customSource === src) customSource = null; };
     return Math.max(1.4, customBuffer.duration) + 0.7;
+  }
+
+  /* ---------------- 音訊保溫 ----------------
+     Safari/iOS 在頁面閒置約 30 秒後會把 AudioContext 暫停，甚至讓它變成「僵屍」：
+     state 還是 running、時間有在走，但播出來沒聲音。預約來電要等 1 分鐘以上，
+     等待期間完全沒有聲音 → 到點時就只能顯示「🔔 點一下播放鈴聲」（點擊＝手勢才能恢復）。
+     所以在「有待響的預約」期間播一個無聲的 loop buffer，讓音訊管線一直有在跑。 */
+  let warmSrc = null;
+  function syncAudioWarm() {
+    const want = !call && db.sound && db.schedules.length > 0
+      && document.visibilityState === "visible" && audioReady();
+    if (!want) {
+      if (warmSrc) { try { warmSrc.stop(); } catch {} warmSrc = null; }
+      return;
+    }
+    if (warmSrc || !audioCtx) return;
+    try {
+      const sr = audioCtx.sampleRate || 44100;
+      const src = audioCtx.createBufferSource();
+      src.buffer = audioCtx.createBuffer(1, sr, sr);   // 1 秒全 0（無聲）
+      src.loop = true;
+      src.connect(audioCtx.destination);
+      src.start();
+      warmSrc = src;
+    } catch { warmSrc = null; }
   }
 
   /* ---------------- 待機螢幕 ---------------- */
@@ -1615,6 +1641,7 @@
         if (n.textContent !== txt) n.textContent = txt;
       }
     });
+    syncAudioWarm();
     if (call) return;
     const now = Date.now();
 
@@ -2169,16 +2196,17 @@
     window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
   }
 
-  // 首次點擊解鎖音訊（iOS 需要使用者手勢）
-  document.addEventListener("pointerdown", function unlock() {
-    unlockAudio();
-    document.removeEventListener("pointerdown", unlock);
-  }, { once: true });
-
-  // 之後每次觸控都確認音訊還活著：iOS 中斷後只有使用者手勢能救回來
-  document.addEventListener("pointerdown", () => {
-    if (!audioReady()) ensureRunning();
-  }, { passive: true });
+  // 每個觸控都要確認音訊活著（iOS 需要「使用者手勢」才能解鎖／恢復 AudioContext，
+  // 中斷後只有手勢救得回來；解鎖過就沒事）。
+  // 注意：iOS Safari 只認明確的 gesture —— pointerdown 不保證算，touchend／click 一定算
+  // （WebKit bug 149367），所以三種都掛：任何一種點擊都能真的解鎖。
+  for (const evt of ["pointerdown", "touchend", "click"]) {
+    document.addEventListener(evt, () => {
+      if (audioReady()) return;
+      unlockAudio();
+      ensureRunning();
+    }, { passive: true });
+  }
 })();
 </script>
 </body>

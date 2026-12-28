@@ -353,3 +353,47 @@ test("AudioEngine：suspended 且 resume 真的救不回來才重建", async () 
   assert.equal(a.closed, true, "舊的要關掉");
   assert.equal(b.state, "suspended", "新 context 留給下一次手勢 resume");
 });
+
+/* iOS/Safari 的 AudioContext 啟動規則是「必須在手勢內」。在計時器、visibilitychange
+   裡 resume() 會被拒絕，Safari 甚至會把 state 打成 interrupted；所以手勢外不要碰。 */
+function withUserActivation(isActive, fn) {
+  const prev = Object.getOwnPropertyDescriptor(navigator, "userActivation");
+  Object.defineProperty(navigator, "userActivation", { value: { isActive }, configurable: true });
+  try { return fn(); } finally {
+    if (prev) Object.defineProperty(navigator, "userActivation", prev);
+    else delete navigator.userActivation;
+  }
+}
+
+test("AudioEngine：手勢外不 resume()、也不重建 context（避免把 state 打成 interrupted）", () => {
+  withUserActivation(false, () => {
+    const engine = new Core.AudioEngine(FakeCtx);
+    const ctx1 = engine.ensureSync(0.8);
+    assert.equal(ctx1.state, "suspended");
+    assert.equal(engine.ensureSync(0.8), ctx1);
+    assert.equal(ctx1.state, "suspended", "手勢外不能叫 resume()");
+    assert.equal(ctx1.closed, false);
+
+    ctx1.state = "interrupted";
+    assert.equal(engine.ensureSync(0.8), ctx1, "手勢外也不要重建（建出來一樣不能啟動）");
+    assert.equal(ctx1.closed, false);
+  });
+});
+
+test("AudioEngine：手勢內 interrupted 立即重建、suspended 則 resume", () => {
+  withUserActivation(true, () => {
+    class CountingCtx extends FakeCtx {
+      constructor() { super(); this.resumeCalls = 0; }
+      resume() { this.resumeCalls++; this.state = "running"; return Promise.resolve(); }
+    }
+    const engine = new Core.AudioEngine(CountingCtx);
+    const a = engine.ensureSync(0.8);
+    assert.equal(engine.ensureSync(0.8).resumeCalls, 1, "手勢內要 resume");
+    assert.equal(engine.context, a);
+
+    a.state = "interrupted";
+    const b = engine.ensureSync(0.8);
+    assert.notEqual(b, a, "手勢內 interrupted 要重建");
+    assert.equal(a.closed, true);
+  });
+});
